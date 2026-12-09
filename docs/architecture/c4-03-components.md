@@ -1,14 +1,14 @@
 # C4 — Nível 3: Diagramas de Componentes (Component Diagrams)
 
-Este documento detalha os componentes internos das duas partes mais críticas da arquitetura:
-1. **Núcleo Backend e Workers (Arquitetura Hexagonal / Ports & Adapters)** — refletindo diretamente a `ADR-002`, `ADR-001` e `ADR-003`.
-2. **Frontend Web SPA (React + TypeScript)** — refletindo a captura acústica de alta fidelidade (`RF02`), os dois canais de eventos (`ADR-001`) e a integração client-side com o AnkiConnect (`ADR-003`).
+Este documento detalha os componentes internos das duas partes centrais da arquitetura:
+1. **Núcleo Backend e Workers (Arquitetura Hexagonal)** — refletindo `ADR-002`, `ADR-001` e `ADR-003`.
+2. **Frontend Web SPA (React + TypeScript)** — refletindo captura acústica (`RF02`), duplo canal de eventos (`ADR-001`) e integração client-side com AnkiConnect (`ADR-003`).
 
 ---
 
 ## 1. Backend Core & Workers (Arquitetura Hexagonal)
 
-Os containers **Backend API**, **Async Pipeline Worker** e **Roleplay Agent Worker** compartilham o mesmo núcleo de domínio puro (`domain/`) e camada de aplicação (`application/`), variando apenas nos **Driving Adapters** de entrada e na injeção de dependências (`RNF04`, `ADR-002`).
+Os containers **Backend API**, **Async Pipeline Worker** e **Roleplay Agent Worker** compartilham o mesmo núcleo `domain/` (100% puro, sem frameworks — `RNF04`) e camada `application/`, variando nos *Driving Adapters* de entrada e na injeção dos *Driven Adapters* (`ADR-002`).
 
 ### Rastreabilidade
 * **RFC-001:** RF01, RF03–RF08, RF10–RF14, RNF01, RNF04, RNF05, RNF07
@@ -17,149 +17,188 @@ Os containers **Backend API**, **Async Pipeline Worker** e **Roleplay Agent Work
 * **ADR-003:** `LocalVolumeStorageAdapter` implementando `StorageProvider`
 
 ```mermaid
-C4Component
-    title Diagrama de Componentes — Backend Core e Workers (Arquitetura Hexagonal)
+flowchart TB
+    subgraph entry_ext ["Origens de Entrada"]
+        direction LR
+        web_spa["Frontend Web SPA<br/>[REST / SSE]"]
+        redis_in(["Redis Queue<br/>[ARQ Jobs]"])
+        livekit_in["LiveKit Server<br/>[WebRTC / WS]"]
+    end
 
-    Container(web_spa, "Frontend Web SPA", "React / TypeScript", "Cliente web desktop.")
-    Container(livekit_sfu, "LiveKit Server (SFU)", "LiveKit", "Transporte WebRTC para Roleplay.")
-    ContainerQueue(redis, "Redis", "ARQ Queue + Pub/Sub", "Fila de jobs e eventos SSE.")
-    ContainerDb(postgres, "PostgreSQL + pgvector", "Database", "Dados relacionais e embeddings.")
-    ContainerDb(media_volume, "Volume de Mídia", "Docker Volume", "Arquivos .wav e TTS.")
-    System_Ext(llm_api, "Provedor de LLM & Embeddings", "API Externa", "Modelos de linguagem.")
-    System_Ext(tts_api, "Provedor de TTS", "API Externa", "Síntese de voz.")
+    subgraph driving ["1. Driving Adapters (Entrypoints)"]
+        direction LR
+        fastapi_routers["FastAPI Routers & SSE<br/>[FastAPI / Pydantic]<br/>REST, HTTP 202, SSE e Mídia"]
+        arq_consumer["ARQ Worker Consumer<br/>[ARQ / asyncio]<br/>Jobs de monólogo e pós-turno"]
+        livekit_runner["LiveKit Agent Runner<br/>[livekit-agents / Silero VAD]<br/>VAD, barge-in e áudio RT"]
+    end
 
-    Container_Boundary(backend_core, "Backend Python (API + ARQ Worker + Roleplay Worker)") {
+    subgraph application ["2. Application Layer (application/) — Logs: stt_ms, prosody_ms, llm_ms, tts_ms (RNF05)"]
+        direction LR
+        session_uc["Session & Monologue Use Cases<br/>[Python Services]<br/>Sessões, uploads, métricas (RF13)"]
+        pedagogical_graph["Pedagogical Graph<br/>[LangGraph]<br/>Conectores, correções e gaps (RF06-08)"]
+        roleplay_graph["Roleplay State Machine<br/>[LangGraph]<br/>NPC, checklist e relatório (RF10-12)"]
+        adaptive_uc["Adaptive Exercise Service<br/>[Python Service]<br/>Sugestões via pgvector (RF14)"]
+    end
 
-        Boundary(driving, "Driving Adapters (Entrypoints)") {
-            Component(fastapi_routers, "FastAPI Routers & SSE Streamer", "FastAPI / Pydantic DTOs", "Endpoints REST (sessões, upload HTTP 202, analytics, mídia autenticada), token LiveKit e streaming SSE.")
-            Component(arq_consumer, "ARQ Worker Consumer", "ARQ / asyncio", "Consome jobs da fila Redis para pipeline de monólogos e pós-processamento profundo de turnos de roleplay.")
-            Component(livekit_runner, "LiveKit Agent Runner", "livekit-agents / Silero VAD", "Captura frames WebRTC, detecta fim de fala (VAD/barge-in) e publica áudio TTS do NPC.")
-        }
+    subgraph domain ["3. Pure Domain Layer (domain/) — Zero Imports de Frameworks (RNF04)"]
+        direction LR
+        domain_model["Entities & Value Objects<br/>[dataclasses]<br/>Session, Turn, Gap, Metrics, F0"]
+        fluency_engine["Fluency & Prosody Engine<br/>[Pure Python]<br/>WPM efetivo, pausas acima de 1,2s (RF04-05)"]
+        lang_strategies["LanguageAnalyzerStrategy<br/>[StrategyRegistry]<br/>Japanese (ja) / Mandarin (zh) (RNF01)"]
+        domain_ports["Domain Ports<br/>[typing.Protocol]<br/>STT, Prosody, TTS, Storage, Repo (RNF07)"]
+    end
 
-        Boundary(application, "Application Layer (application/)") {
-            Component(session_uc, "Session & Monologue Use Cases", "Python Services", "Orquestra criação de sessão (RF01), upload (RF02), pipeline acústico/pedagógico e consultas longitudinais (RF13).")
-            Component(pedagogical_graph, "Pedagogical Evaluation Graph", "LangGraph", "Grafo paralelo de avaliação: verifica conectores-alvo (RF06), reformulações (RF07) e classifica speech gaps (RF08).")
-            Component(roleplay_graph, "Roleplay State Machine", "LangGraph", "Instancia NPC e checklist de metas (RF10), conduz turnos (RF11) e encerra com relatório consolidado (RF12).")
-            Component(adaptive_service, "Adaptive Exercise Service", "Python Service", "Consulta embeddings de speech_gaps históricos no pgvector para sugerir prompts e cenários (RF14).")
-            Component(observability, "Pipeline Observability", "Structured Logging", "Registra métricas de latência por etapa: stt_ms, prosody_ms, llm_ms e tts_ms (RNF05).")
-        }
+    subgraph driven ["4. Driven Adapters (adapters/)"]
+        direction LR
+        whisper_adapter["FasterWhisperAdapter<br/>[faster-whisper]<br/>STT alinhado (RF03)"]
+        parselmouth_adapter["ParselmouthPitchAdapter<br/>[Praat / Parselmouth]<br/>Curva F0 (RF05)"]
+        ai_gateways["LLM & TTS Gateways<br/>[SDK / HTTP]<br/>LLM, Embeddings e TTS"]
+        storage_adapter["LocalVolumeStorageAdapter<br/>[StorageProvider]<br/>Volume Docker (ADR-003)"]
+        repo_adapter["SqlAlchemySessionRepository<br/>[SQLAlchemy / AsyncPG]<br/>PostgreSQL + pgvector"]
+        redis_adapter["RedisArqAdapter<br/>[ARQ / redis-py]<br/>Fila e Pub/Sub SSE"]
+    end
 
-        Boundary(domain, "Pure Domain Layer (domain/ — Zero Framework Imports)") {
-            Component(domain_model, "Entities & Value Objects", "Python dataclasses", "PracticeSession, SpeechTurn, SpeechGap, WordTimestamp, PauseEvent, PitchPoint e FluencyMetrics.")
-            Component(fluency_engine, "Fluency & Prosody Calculator", "Pure Python", "Calcula WPM/CPM efetivo, pausas > 1,2s com mapa temporal (RF04) e métricas de contorno F0 (RF05).")
-            Component(lang_strategies, "LanguageAnalyzerStrategy & Registry", "Strategy Pattern", "StrategyRegistry resolve JapaneseAnalyzerStrategy (moras/N2) e MandarinAnalyzerStrategy (Pinyin/tons F0) (RNF01).")
-            Component(domain_ports, "Domain Ports (Interfaces)", "typing.Protocol", "Contratos: SpeechToTextProvider, ProsodyAnalyzerProvider, TextToSpeechProvider, StorageProvider e SessionRepository (RNF07).")
-        }
+    subgraph infra_out ["Infraestrutura e APIs Externas"]
+        direction LR
+        ext_ai["LLM / Embeddings / TTS<br/>[APIs Externas]"]
+        media_vol[("Volume de Mídia<br/>[Docker Volume]")]
+        postgres[("PostgreSQL + pgvector<br/>[Database]")]
+        redis_out(["Redis<br/>[Queue / PubSub]"])
+    end
 
-        Boundary(driven, "Driven Adapters (adapters/)") {
-            Component(whisper_adapter, "FasterWhisperAdapter", "faster-whisper", "Implementa SpeechToTextProvider com alinhamento temporal por palavra/caractere (RF03, RNF07).")
-            Component(parselmouth_adapter, "ParselmouthPitchAdapter", "Parselmouth / Praat", "Implementa ProsodyAnalyzerProvider extraindo curva F0 para Mandarim (RF05, RNF07).")
-            Component(tts_adapter, "TTSProviderAdapter", "HTTP / SDK", "Implementa TextToSpeechProvider para áudio de NPC e flashcards Anki.")
-            Component(llm_adapter, "LLM & Embedding Gateway", "LangChain / SDK", "Abstrai chamadas de inferência de LLM e geração de embeddings vetoriais.")
-            Component(storage_adapter, "LocalVolumeStorageAdapter", "Local FS / StorageProvider", "Persiste e recupera áudios por chave/URI no volume compartilhado (ADR-003).")
-            Component(repo_adapter, "SqlAlchemySessionRepository", "SQLAlchemy / AsyncPG", "Implementa SessionRepository com mapeamento imperativo e consultas pgvector.")
-            Component(redis_adapter, "RedisArqAdapter", "ARQ / redis-py", "Enfileira jobs assíncronos e publica/consome eventos de progresso no Redis Pub/Sub.")
-        }
-    }
+    %% Origens -> Driving
+    web_spa -->|"REST / SSE"| fastapi_routers
+    redis_in -->|"Jobs"| arq_consumer
+    livekit_in <-->|"Frames Opus"| livekit_runner
 
     %% Driving -> Application
-    Rel(web_spa, fastapi_routers, "HTTP REST / SSE", "JSON / Multipart")
-    Rel(livekit_sfu, livekit_runner, "Frames de áudio e controle", "WebRTC / WebSocket")
-    Rel(redis, arq_consumer, "Entrega jobs de processamento", "ARQ")
+    fastapi_routers --> session_uc
+    fastapi_routers --> adaptive_uc
+    arq_consumer --> session_uc
+    arq_consumer --> pedagogical_graph
+    livekit_runner --> roleplay_graph
 
-    Rel(fastapi_routers, session_uc, "Aciona casos de uso")
-    Rel(fastapi_routers, adaptive_service, "Solicita exercícios adaptativos")
-    Rel(fastapi_routers, redis_adapter, "Enfileira jobs e lê Pub/Sub SSE")
-    Rel(fastapi_routers, storage_adapter, "Serve arquivos de áudio")
+    %% Application -> Domain
+    session_uc --> fluency_engine
+    session_uc --> lang_strategies
+    session_uc --> domain_ports
+    pedagogical_graph --> domain_model
+    pedagogical_graph --> domain_ports
+    roleplay_graph --> domain_ports
+    adaptive_uc --> domain_ports
 
-    Rel(arq_consumer, session_uc, "Executa pipeline assíncrono")
-    Rel(arq_consumer, pedagogical_graph, "Executa avaliação pedagógica")
-    Rel(livekit_runner, roleplay_graph, "Executa turno conversacional")
-    Rel(livekit_runner, redis_adapter, "Enfileira telemetria pós-turno")
+    %% Interno no Domain
+    fluency_engine --> domain_model
+    lang_strategies --> domain_model
 
-    %% Application -> Domain & Observability
-    Rel(session_uc, fluency_engine, "Calcula telemetria acústica")
-    Rel(session_uc, lang_strategies, "Resolve estratégia por idioma (ja/zh)")
-    Rel(session_uc, domain_ports, "Invoca contratos de infraestrutura")
-    Rel(session_uc, observability, "Registra tempos de etapa")
-    Rel(pedagogical_graph, domain_model, "Produz correções e SpeechGaps")
-    Rel(pedagogical_graph, llm_adapter, "Invoca LLM")
-    Rel(pedagogical_graph, observability, "Registra llm_ms")
-    Rel(roleplay_graph, domain_ports, "Invoca STT, TTS e repositório")
-    Rel(roleplay_graph, llm_adapter, "Gera resposta NPC e valida metas")
-    Rel(roleplay_graph, observability, "Registra stt_ms, llm_ms, tts_ms")
-    Rel(adaptive_service, repo_adapter, "Busca vizinhos no pgvector")
-    Rel(adaptive_service, llm_adapter, "Gera prompts adaptativos")
+    %% Driven Adapters implementam Ports (Inversão de Dependência)
+    whisper_adapter -.->|"implementa"| domain_ports
+    parselmouth_adapter -.->|"implementa"| domain_ports
+    ai_gateways -.->|"implementa"| domain_ports
+    storage_adapter -.->|"implementa"| domain_ports
+    repo_adapter -.->|"implementa"| domain_ports
+    redis_adapter -.->|"implementa"| domain_ports
 
-    %% Domain interno
-    Rel(fluency_engine, domain_model, "Manipula entidades e VOs")
-    Rel(lang_strategies, domain_model, "Analisa estruturas e contornos")
+    %% Driven -> Infra
+    ai_gateways -->|"HTTPS"| ext_ai
+    storage_adapter -->|"I/O"| media_vol
+    repo_adapter -->|"SQL / Vector"| postgres
+    redis_adapter -->|"PubSub / Queue"| redis_out
 
-    %% Driven Adapters -> Ports & External Infra
-    Rel(whisper_adapter, domain_ports, "Implementa SpeechToTextProvider")
-    Rel(parselmouth_adapter, domain_ports, "Implementa ProsodyAnalyzerProvider")
-    Rel(tts_adapter, domain_ports, "Implementa TextToSpeechProvider")
-    Rel(storage_adapter, domain_ports, "Implementa StorageProvider")
-    Rel(repo_adapter, domain_ports, "Implementa SessionRepository")
+    classDef drivingCls fill:#2563EB,stroke:#1D4ED8,color:#FFFFFF,stroke-width:2px
+    classDef appCls fill:#0284C7,stroke:#0369A1,color:#FFFFFF,stroke-width:2px
+    classDef domainCls fill:#7C3AED,stroke:#5B21B6,color:#FFFFFF,stroke-width:2px
+    classDef adapterCls fill:#0F766E,stroke:#115E59,color:#FFFFFF,stroke-width:2px
+    classDef infraCls fill:#475569,stroke:#334155,color:#FFFFFF,stroke-width:2px
 
-    Rel(tts_adapter, tts_api, "Sintetiza voz", "HTTPS")
-    Rel(llm_adapter, llm_api, "Chama LLM e Embeddings", "HTTPS")
-    Rel(storage_adapter, media_volume, "Lê/grava .wav e TTS", "Local I/O")
-    Rel(repo_adapter, postgres, "Persiste entidades e vetores", "SQL / AsyncPG")
-    Rel(redis_adapter, redis, "Queue / PubSub", "Redis Protocol")
+    class fastapi_routers,arq_consumer,livekit_runner drivingCls
+    class session_uc,pedagogical_graph,roleplay_graph,adaptive_uc appCls
+    class domain_model,fluency_engine,lang_strategies,domain_ports domainCls
+    class whisper_adapter,parselmouth_adapter,ai_gateways,storage_adapter,repo_adapter,redis_adapter adapterCls
+    class web_spa,redis_in,livekit_in,ext_ai,media_vol,postgres,redis_out infraCls
 
-    UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
+    style entry_ext fill:transparent,stroke:#64748B,stroke-dasharray: 4 3
+    style driving fill:transparent,stroke:#3B82F6,stroke-width:1.5px,stroke-dasharray: 4 3
+    style application fill:transparent,stroke:#0EA5E9,stroke-width:1.5px,stroke-dasharray: 4 3
+    style domain fill:transparent,stroke:#8B5CF6,stroke-width:2px
+    style driven fill:transparent,stroke:#14B8A6,stroke-width:1.5px,stroke-dasharray: 4 3
+    style infra_out fill:transparent,stroke:#64748B,stroke-dasharray: 4 3
 ```
+
+> **Nota sobre Observabilidade (`RNF05`):** Todos os casos de uso e nós LangGraph na camada `application/` são instrumentados com logs estruturados registrando `stt_ms`, `prosody_ms`, `llm_ms` e `tts_ms`.
 
 ---
 
 ## 2. Frontend Web SPA (React + TypeScript)
 
-O frontend concentra responsabilidades arquiteturais relevantes: captura de áudio sem perdas para monólogos (`RF02`), consumo duplo de eventos em tempo real (SSE + LiveKit SDK conforme `ADR-001`), renderização de telemetria tonal/acústica (`RF04`–`RF05`) e comunicação direta com o Anki Desktop no host do usuário (`ADR-003`).
+O frontend concentra a captura de áudio sem perdas (`RF02`), o consumo dos dois canais de eventos (`SSE` + `LiveKit SDK`, conforme `ADR-001`), a visualização de telemetria acústica/tonal (`RF04`–`RF05`) e a comunicação direta com o Anki Desktop no host (`ADR-003`).
 
 ### Rastreabilidade
 * **RFC-001:** RF01, RF02, RF05, RF07, RF08, RF09, RF10–RF14, RNF02
-* **ADR-001:** Dois mecanismos de entrega de eventos no cliente (SSE e LiveKit WebRTC/WebSocket)
+* **ADR-001:** SSE para jobs assíncronos e LiveKit SDK para roleplay
 * **ADR-003:** Serviço `frontend/src/services/ankiConnect.ts`
 
 ```mermaid
-C4Component
-    title Diagrama de Componentes — Frontend Web SPA (React + TypeScript)
+flowchart TB
+    learner["Estudante de Idiomas<br/>[Pessoa]<br/>Navegador desktop + microfone"]
 
-    Person(learner, "Estudante de Idiomas", "Interage no navegador desktop.")
-    Container(backend_api, "Backend API", "FastAPI", "API REST, SSE e mídia.")
-    Container(livekit_sfu, "LiveKit Server (SFU)", "LiveKit", "WebRTC / WebSocket de roleplay.")
-    System_Ext(anki, "Anki Desktop (AnkiConnect)", "localhost:8765", "Plugin local de flashcards.")
+    subgraph spa ["Frontend Web SPA (React + TypeScript + Vite)"]
+        direction TB
 
-    Container_Boundary(frontend, "Frontend Web SPA (React + TypeScript + Vite)") {
-        Component(session_setup, "Session Setup View", "React Component", "Configura idioma (ja/zh), modo (monologue/roleplay), timer 4-3-2, conectores-alvo e prompt livre (RF01).")
-        Component(audio_recorder, "Audio Capture & WAV Encoder", "MediaRecorder / Web Audio API", "Captura áudio do microfone em PCM 16 kHz mono WAV e exibe forma de onda/volume em tempo real (RF02).")
-        Component(monologue_view, "Monologue Feedback & Pitch View", "React + Charting", "Exibe transcrição alinhada, mapa de pausas > 1,2s, gráfico da curva F0 (zh), correções e lista de SpeechGaps (RF03-RF08).")
-        Component(roleplay_view, "Roleplay Studio View", "React Component", "Interface conversacional com indicador de turno, checklist de objetivos em tempo real e relatório final (RF10-RF12).")
-        Component(analytics_view, "Longitudinal & Adaptive Dashboard", "React + Charting", "Gráficos de evolução (WPM, pausas, acerto de estruturas) e sugestões adaptativas de exercícios (RF13, RF14).")
+        subgraph views ["Camada de Interface (Views)"]
+            direction LR
+            session_setup["Session Setup View<br/>[React]<br/>Idioma (ja/zh), 4-3-2,<br/>conectores e prompt (RF01)"]
+            audio_recorder["Audio Capture & WAV<br/>[Web Audio / MediaRecorder]<br/>PCM 16 kHz mono +<br/>onda em tempo real (RF02)"]
+            monologue_view["Monologue & Pitch View<br/>[React + Charting]<br/>Pausas acima de 1,2s, curva F0 (zh),<br/>correções e gaps (RF03-08)"]
+            roleplay_view["Roleplay Studio View<br/>[React]<br/>Turnos, checklist de metas<br/>e relatório final (RF10-12)"]
+            analytics_view["Analytics Dashboard<br/>[React + Charting]<br/>Evolução longitudinal e<br/>prompts adaptativos (RF13-14)"]
+        end
 
-        Component(api_sse_client, "API & SSE Client", "Fetch / EventSource", "Envia requisições REST, faz upload do WAV (HTTP 202) e acompanha etapas do job via SSE (RNF02).")
-        Component(livekit_client, "LiveKit WebRTC Client", "livekit-client SDK", "Gerencia conexão WebRTC (Opus/UDP) e sinalização WebSocket para áudio bidirecional no roleplay (ADR-001).")
-        Component(anki_service, "AnkiConnect Service", "src/services/ankiConnect.ts", "Checa disponibilidade (version) e envia addNote com frase, leitura/Pinyin e áudio TTS para localhost:8765 (ADR-003).")
-    }
+        subgraph services ["Camada de Serviços de Transporte"]
+            direction LR
+            api_sse_client["API & SSE Client<br/>[Fetch / EventSource]<br/>REST, HTTP 202 e<br/>progresso SSE (RNF02)"]
+            livekit_client["LiveKit WebRTC Client<br/>[livekit-client SDK]<br/>Áudio Opus/UDP e<br/>WebSocket (ADR-001)"]
+            anki_service["AnkiConnect Service<br/>[services/ankiConnect.ts]<br/>version check + addNote<br/>com áudio TTS (ADR-003)"]
+        end
+    end
 
-    Rel(learner, session_setup, "Configura prática")
-    Rel(learner, audio_recorder, "Grava monólogo pelo microfone")
-    Rel(learner, monologue_view, "Analisa feedback e seleciona lacunas")
-    Rel(learner, roleplay_view, "Conversa com NPC e acompanha metas")
-    Rel(learner, analytics_view, "Acompanha evolução e aceita sugestões")
+    subgraph targets ["Destinos de Rede"]
+        direction LR
+        backend_api["Backend API<br/>[FastAPI]"]
+        livekit_sfu["LiveKit Server (SFU)<br/>[WebRTC / WS]"]
+        anki["Anki Desktop (AnkiConnect)<br/>[http://localhost:8765]"]
+    end
 
-    Rel(session_setup, api_sse_client, "Cria sessão e solicita token LiveKit")
-    Rel(audio_recorder, api_sse_client, "Submete WAV 16 kHz mono")
-    Rel(monologue_view, api_sse_client, "Consome progresso SSE e resultado")
-    Rel(monologue_view, anki_service, "Dispara exportação de SpeechGap")
-    Rel(roleplay_view, livekit_client, "Conecta à sala e recebe estado de metas")
-    Rel(roleplay_view, api_sse_client, "Consulta relatório consolidado")
-    Rel(analytics_view, api_sse_client, "Consulta métricas e prompts adaptativos")
+    learner --> session_setup
+    learner --> audio_recorder
+    learner --> monologue_view
+    learner --> roleplay_view
+    learner --> analytics_view
 
-    Rel(api_sse_client, backend_api, "REST / Multipart / SSE", "HTTPS")
-    Rel(livekit_client, livekit_sfu, "Mídia em tempo real e sinalização", "WebRTC / WebSocket")
-    Rel(anki_service, anki, "version / addNote (CORS habilitado)", "HTTP POST localhost:8765")
+    session_setup --> api_sse_client
+    audio_recorder -->|"WAV 16 kHz"| api_sse_client
+    monologue_view -->|"SSE / Resultado"| api_sse_client
+    monologue_view -->|"Exportar gap"| anki_service
+    roleplay_view -->|"Áudio RT / Metas"| livekit_client
+    roleplay_view -->|"Relatório"| api_sse_client
+    analytics_view --> api_sse_client
 
-    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+    api_sse_client -->|"REST / SSE"| backend_api
+    livekit_client <-->|"WebRTC / WS"| livekit_sfu
+    anki_service -->|"HTTP POST (CORS)"| anki
+
+    classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF,stroke-width:2px
+    classDef viewCls fill:#2563EB,stroke:#1D4ED8,color:#FFFFFF,stroke-width:2px
+    classDef svcCls fill:#0F766E,stroke:#115E59,color:#FFFFFF,stroke-width:2px
+    classDef targetCls fill:#475569,stroke:#334155,color:#FFFFFF,stroke-width:2px
+
+    class learner person
+    class session_setup,audio_recorder,monologue_view,roleplay_view,analytics_view viewCls
+    class api_sse_client,livekit_client,anki_service svcCls
+    class backend_api,livekit_sfu,anki targetCls
+
+    style spa fill:transparent,stroke:#64748B,stroke-width:2px,stroke-dasharray: 6 4
+    style views fill:transparent,stroke:#3B82F6,stroke-width:1.5px,stroke-dasharray: 4 3
+    style services fill:transparent,stroke:#14B8A6,stroke-width:1.5px,stroke-dasharray: 4 3
+    style targets fill:transparent,stroke:#94A3B8,stroke-width:1.5px,stroke-dasharray: 4 3
 ```

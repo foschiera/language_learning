@@ -1,6 +1,6 @@
 # C4 — Nível 2: Diagrama de Containers (Container Diagram)
 
-Este diagrama detalha os containers executáveis e armazenamentos de dados que compõem a plataforma (orquestrados via `docker compose up` conforme `RNF06`), evidenciando a **arquitetura híbrida de dois caminhos de áudio** (`ADR-001`) e a **estratégia de armazenamento e integração local** (`ADR-003`).
+Este diagrama detalha os containers executáveis e armazenamentos de dados orquestrados via `docker compose up` (`RNF06`), evidenciando os **dois caminhos de áudio** (`ADR-001`), o armazenamento compartilhado (`StorageProvider`) e a integração client-side com o **AnkiConnect** (`ADR-003`).
 
 ## Rastreabilidade
 * **RFC-001:** RF01–RF14, RNF02, RNF03, RNF05, RNF06
@@ -8,58 +8,90 @@ Este diagrama detalha os containers executáveis e armazenamentos de dados que c
 * **ADR-003:** `ankiConnect.ts` no Frontend e Volume Compartilhado atrás de `StorageProvider`
 
 ```mermaid
-C4Container
-    title Diagrama de Containers — Plataforma de Produção Oral (MVP)
+flowchart TB
+    learner["Estudante de Idiomas<br/>[Pessoa]<br/>Navegador desktop + microfone"]
 
-    Person(learner, "Estudante de Idiomas", "Acessa via navegador desktop com microfone.")
+    anki["Anki Desktop (AnkiConnect)<br/>[Sistema Externo Local]<br/>http://localhost:8765"]
 
-    System_Ext(anki, "Anki Desktop (AnkiConnect)", "API local http://localhost:8765 no dispositivo do usuário.")
-    System_Ext(llm_api, "Provedor de LLM & Embeddings", "Inferência de linguagem para LangGraph e vetores de speech_gaps.")
-    System_Ext(tts_api, "Provedor de TTS", "Síntese de fala para respostas do NPC e cartões Anki.")
+    subgraph platform ["Plataforma de Produção Oral (Docker Compose)"]
+        direction TB
 
-    System_Boundary(platform, "Plataforma de Produção Oral (Docker Compose)") {
-        Container(web_spa, "Frontend Web SPA", "React, TypeScript, Web Audio API, LiveKit SDK", "Interface desktop-first: grava WAV 16 kHz mono, streama WebRTC no roleplay, exibe progresso via SSE, plota curvas F0, painel longitudinal e exporta para Anki.")
+        web_spa["Frontend Web SPA<br/>[React, TypeScript, Web Audio, LiveKit SDK]<br/>Captura WAV 16 kHz, SSE, WebRTC,<br/>curvas F0, painel e exportação Anki"]
 
-        Container(backend_api, "Backend API", "Python, FastAPI", "Expõe API REST (sessões, upload de monólogos com HTTP 202, métricas, prompts adaptativos), stream SSE, emissão de tokens LiveKit e endpoint autenticado de mídia.")
+        subgraph path_monologue ["Caminho 1: Monólogos e Pós-Processamento Assíncrono (ADR-001)"]
+            direction TB
+            backend_api["Backend API<br/>[Python / FastAPI]<br/>REST, HTTP 202, SSE,<br/>tokens LiveKit e mídia"]
+            redis(["Redis<br/>[ARQ Queue + Pub/Sub]<br/>Fila de jobs e eventos SSE"])
+            arq_worker["Async Pipeline Worker<br/>[ARQ, Faster-Whisper, Parselmouth, LangGraph]<br/>STT alinhado, fluência, F0,<br/>avaliação e embeddings"]
+        end
 
-        Container(arq_worker, "Async Pipeline Worker", "Python, ARQ, Faster-Whisper, Parselmouth, LangGraph", "Processa pipelines pesados sem bloquear a API: STT alinhado, telemetria de fluência, curva F0, avaliação pedagógica, classificação de speech gaps e geração de embeddings.")
+        subgraph path_roleplay ["Caminho 2: Roleplay Baixa Latência até 3,5s (ADR-001)"]
+            direction TB
+            livekit_sfu["LiveKit Server (SFU)<br/>[LiveKit Self-hosted]<br/>Mídia WebRTC Opus/UDP<br/>e sinalização WebSocket"]
+            roleplay_worker["Roleplay Agent Worker<br/>[livekit-agents, Silero VAD, LangGraph]<br/>VAD/barge-in e loop rápido<br/>STT / LangGraph / TTS"]
+        end
 
-        Container(livekit_sfu, "LiveKit Server (SFU)", "LiveKit (Self-hosted)", "Roteia mídia WebRTC em tempo real (Opus/UDP/SRTP) e sinalização WebSocket para sessões de roleplay com baixa latência.")
+        subgraph storage_layer ["Persistência e Mídia Compartilhada"]
+            direction LR
+            postgres[("PostgreSQL + pgvector<br/>[Banco Relacional e Vetorial]<br/>Sessões, métricas, F0,<br/>speech gaps e embeddings")]
+            media_volume[("Volume de Mídia<br/>[Docker Volume / StorageProvider]<br/>Gravações .wav e áudios TTS")]
+        end
+    end
 
-        Container(roleplay_worker, "Roleplay Agent Worker", "Python, livekit-agents, Silero VAD, LangGraph", "Consome áudio em tempo real, aplica VAD/barge-in, executa loop rápido STT -> LangGraph -> TTS (<= 3,5s) e envia turnos gravados para telemetria assíncrona.")
+    subgraph externals ["Serviços Externos de IA"]
+        direction LR
+        llm_api["Provedor de LLM & Embeddings<br/>[API Externa]<br/>LangGraph e vetores"]
+        tts_api["Provedor de TTS<br/>[API Externa]<br/>Voz do NPC e flashcards"]
+    end
 
-        ContainerQueue(redis, "Redis", "Redis (ARQ Queue + Pub/Sub)", "Fila de jobs assíncronos (ARQ) para monólogos/pós-turnos e barramento Pub/Sub para eventos de progresso SSE.")
+    %% Topo: Usuário e Frontend
+    learner -->|"HTTPS / Microfone"| web_spa
+    web_spa -->|"addNote / version<br/>(HTTP localhost:8765)"| anki
 
-        ContainerDb(postgres, "Banco de Dados", "PostgreSQL + pgvector", "Persiste sessões, turnos, timestamps, métricas de fluência, contornos F0, speech gaps e embeddings vetoriais para exercícios adaptativos.")
+    %% Frontend -> Caminhos
+    web_spa -->|"REST / WAV 16 kHz / SSE"| backend_api
+    web_spa <-->|"WebRTC (Opus) / WebSocket"| livekit_sfu
 
-        ContainerDb(media_volume, "Volume de Mídia Compartilhado", "Docker Volume (StorageProvider)", "Armazena arquivos .wav gravados pelo usuário e áudios TTS gerados; montado nos containers API e Workers.")
-    }
+    %% Caminho 1 interno
+    backend_api -->|"Enfileira job ARQ"| redis
+    redis -->|"Pub/Sub progresso"| backend_api
+    redis -->|"Entrega job"| arq_worker
 
-    %% Interações do Usuário e Frontend
-    Rel(learner, web_spa, "Interage com interface, grava voz e conversa", "HTTPS / Navegador")
-    Rel(web_spa, backend_api, "Envia configurações, faz upload de WAV 16 kHz, consulta métricas e consome SSE", "REST / JSON / Multipart / SSE")
-    Rel(web_spa, livekit_sfu, "Transmite e recebe áudio em tempo real + sinalização no Roleplay", "WebRTC (Opus/UDP) & WebSocket")
-    Rel(web_spa, anki, "Verifica versão e exporta flashcards (addNote) diretamente do navegador", "HTTP POST (localhost:8765)")
+    %% Caminho 2 interno e ponte para pós-processamento
+    livekit_sfu <-->|"Áudio RT / Controle"| roleplay_worker
+    roleplay_worker -.->|"Job pós-turno (ARQ)"| redis
 
-    %% Caminho 1: Monólogos & Pós-Processamento Assíncrono
-    Rel(backend_api, media_volume, "Salva e serve arquivos de áudio via StorageProvider", "Local I/O")
-    Rel(backend_api, redis, "Enfileira jobs ARQ e assina canais Pub/Sub para SSE", "Redis Protocol")
-    Rel(backend_api, postgres, "Lê/escreve sessões, métricas longitudinais e consultas pgvector", "SQL / AsyncPG")
-    Rel(arq_worker, redis, "Consome jobs ARQ e publica eventos de progresso no Pub/Sub", "Redis Protocol")
-    Rel(arq_worker, media_volume, "Lê gravações .wav e salva áudios TTS via StorageProvider", "Local I/O")
-    Rel(arq_worker, postgres, "Persiste transcrições, telemetria, speech gaps e embeddings", "SQL / AsyncPG")
-    Rel(arq_worker, llm_api, "Executa avaliação pedagógica, classificação de gaps e embeddings", "HTTPS / JSON")
-    Rel(arq_worker, tts_api, "Sintetiza áudio de frases corrigidas para cartões Anki", "HTTPS")
+    %% Acesso a dados e mídia
+    backend_api -->|"SQL / pgvector"| postgres
+    backend_api -->|"Salva / Serve .wav"| media_volume
+    arq_worker -->|"Persiste análise"| postgres
+    arq_worker -->|"Lê .wav / Salva TTS"| media_volume
+    roleplay_worker -->|"Atualiza metas"| postgres
+    roleplay_worker -->|"Grava turno .wav"| media_volume
 
-    %% Caminho 2: Roleplay Conversacional (Baixa Latência)
-    Rel(livekit_sfu, roleplay_worker, "Entrega frames de áudio do usuário e recebe trilha TTS do NPC", "WebRTC / WebSocket")
-    Rel(roleplay_worker, llm_api, "Executa transições do grafo LangGraph e respostas do NPC", "HTTPS / JSON")
-    Rel(roleplay_worker, tts_api, "Sintetiza resposta falada do NPC em streaming", "HTTPS / Stream")
-    Rel(roleplay_worker, media_volume, "Grava áudio do turno do usuário e áudio do NPC", "Local I/O")
-    Rel(roleplay_worker, redis, "Enfileira job pós-turno no ARQ para telemetria profunda", "Redis Protocol")
-    Rel(roleplay_worker, postgres, "Atualiza estado de turnos e checklist de metas do roleplay", "SQL / AsyncPG")
+    %% Serviços Externos
+    arq_worker -->|"Avaliação / Embeddings"| llm_api
+    arq_worker -->|"TTS flashcards"| tts_api
+    roleplay_worker -->|"NPC / Metas"| llm_api
+    roleplay_worker -->|"TTS streaming"| tts_api
 
-    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+    classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF,stroke-width:2px
+    classDef container fill:#2563EB,stroke:#1D4ED8,color:#FFFFFF,stroke-width:2px
+    classDef database fill:#1E40AF,stroke:#1E3A8A,color:#FFFFFF,stroke-width:2px
+    classDef queue fill:#0F766E,stroke:#115E59,color:#FFFFFF,stroke-width:2px
+    classDef external fill:#475569,stroke:#334155,color:#FFFFFF,stroke-width:2px
+
+    class learner person
+    class web_spa,backend_api,arq_worker,livekit_sfu,roleplay_worker container
+    class postgres,media_volume database
+    class redis queue
+    class anki,llm_api,tts_api external
+
+    style platform fill:transparent,stroke:#64748B,stroke-width:2px,stroke-dasharray: 6 4
+    style path_monologue fill:transparent,stroke:#3B82F6,stroke-width:1.5px,stroke-dasharray: 4 3
+    style path_roleplay fill:transparent,stroke:#10B981,stroke-width:1.5px,stroke-dasharray: 4 3
+    style storage_layer fill:transparent,stroke:#6366F1,stroke-width:1.5px,stroke-dasharray: 4 3
+    style externals fill:transparent,stroke:#94A3B8,stroke-width:1.5px,stroke-dasharray: 4 3
 ```
 
 ## Resumo dos Containers e Responsabilidades

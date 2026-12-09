@@ -4,13 +4,15 @@ Esta pasta contém a documentação arquitetural no padrão **C4 Model** (escrit
 
 ## Índice de Diagramas
 
-| Nível / Visão | Arquivo | Escopo Principal |
-| :--- | :--- | :--- |
-| **Nível 1 — Contexto** | [c4-01-context.md](./c4-01-context.md) | Visão sistêmica da plataforma, ator principal (Estudante) e sistemas externos (AnkiConnect, LLM/Embeddings, TTS). |
-| **Nível 2 — Containers** | [c4-02-containers.md](./c4-02-containers.md) | Stack Docker Compose (`Frontend SPA`, `Backend API`, `Async Worker`, `LiveKit SFU`, `Roleplay Worker`, `Redis`, `PostgreSQL + pgvector`, `Volume de Mídia`). |
-| **Nível 3 — Componentes** | [c4-03-components.md](./c4-03-components.md) | Decomposição interna do **Backend Core/Workers (Arquitetura Hexagonal)** e do **Frontend Web SPA**. |
-| **Nível 4 — Código** | [c4-04-code.md](./c4-04-code.md) | Entidades e Value Objects de `domain/`, `LanguageAnalyzerStrategy` (`ja`/`zh`) e contratos `typing.Protocol` com adapters concretos. |
-| **Visão Dinâmica** | [c4-dynamic-flows.md](./c4-dynamic-flows.md) | Sequência de execução dos dois caminhos de áudio: Monólogo Assíncrono + AnkiConnect e Roleplay WebRTC em baixa latência. |
+| Nível / Visão | Arquivo | Tipo Mermaid | Escopo Principal |
+| :--- | :--- | :--- | :--- |
+| **Nível 1 — Contexto** | [c4-01-context.md](./c4-01-context.md) | `flowchart TB` (estilo C4) | Visão sistêmica da plataforma, ator principal (Estudante) e sistemas externos (AnkiConnect, LLM/Embeddings, TTS). |
+| **Nível 2 — Containers** | [c4-02-containers.md](./c4-02-containers.md) | `flowchart TB` (estilo C4) | Stack Docker Compose (`Frontend SPA`, `Backend API`, `Async Worker`, `LiveKit SFU`, `Roleplay Worker`, `Redis`, `PostgreSQL + pgvector`, `Volume de Mídia`). |
+| **Nível 3 — Componentes** | [c4-03-components.md](./c4-03-components.md) | `flowchart TB` (estilo C4) | Decomposição interna do **Backend Core/Workers (Arquitetura Hexagonal)** e do **Frontend Web SPA**. |
+| **Nível 4 — Código** | [c4-04-code.md](./c4-04-code.md) | `classDiagram` | Entidades e Value Objects de `domain/`, `LanguageAnalyzerStrategy` (`ja`/`zh`) e contratos `typing.Protocol` com adapters concretos. |
+| **Visão Dinâmica** | [c4-dynamic-flows.md](./c4-dynamic-flows.md) | `sequenceDiagram` | Sequência de execução dos dois caminhos de áudio: Monólogo Assíncrono + AnkiConnect e Roleplay WebRTC em baixa latência. |
+
+> **Convenção Visual:** Os Níveis 1–3 utilizam `flowchart` com paleta C4 de alto contraste (em vez da sintaxe experimental `C4*` do Mermaid) para garantir roteamento automático de setas sem sobreposição de blocos e legibilidade dos rótulos tanto em tema escuro quanto claro.
 
 ## Matriz de Rastreabilidade (RFC + ADRs -> C4)
 
