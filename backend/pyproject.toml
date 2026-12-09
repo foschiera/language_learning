@@ -1,0 +1,145 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "language-learning-backend"
+version = "0.1.0"
+description = "Backend core, API e workers da plataforma de produção oral (RFC-001)"
+readme = "../README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "import-linter>=2.1",
+  "mypy>=1.13.0",
+  "pytest>=8.3.4",
+  "pytest-asyncio>=0.24.0",
+  "pytest-cov>=6.0.0",
+  "ruff>=0.8.4",
+  "testcontainers[postgres]>=4.8.2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/language_learning"]
+
+# ------------------------------------------------------------------------------
+# Ruff (Lint + Formatting)
+# ------------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+  "E",     # pycodestyle errors
+  "W",     # pycodestyle warnings
+  "F",     # pyflakes
+  "I",     # isort
+  "N",     # pep8-naming
+  "UP",    # pyupgrade
+  "B",     # flake8-bugbear
+  "A",     # flake8-builtins
+  "C4",    # flake8-comprehensions
+  "DTZ",   # flake8-datetimez
+  "T20",   # flake8-print (prefer structured logging - RNF05)
+  "SIM",   # flake8-simplify
+  "TC",    # flake8-type-checking
+  "RUF",   # ruff-specific rules
+  "ASYNC", # flake8-async
+  "PT",    # flake8-pytest-style
+  "S",     # flake8-bandit (security)
+]
+ignore = [
+  "E501", # enforced by ruff format
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+  "S101", # allow assert in tests
+  "S105", # allow test secrets/tokens
+  "S106", # allow test passwords
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["language_learning"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+# ------------------------------------------------------------------------------
+# Mypy (Static Type Checking — DoD #4: mypy --strict)
+# ------------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+explicit_package_bases = true
+warn_unreachable = true
+show_error_codes = true
+pretty = true
+enable_error_code = [
+  "ignore-without-code",
+  "redundant-expr",
+  "truthy-bool",
+]
+
+[[tool.mypy.overrides]]
+module = [
+  "faster_whisper.*",
+  "parselmouth.*",
+  "testcontainers.*",
+]
+ignore_missing_imports = true
+
+# ------------------------------------------------------------------------------
+# Pytest & Coverage (Unit + Testcontainers Integration — DoD #4)
+# ------------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+addopts = [
+  "-ra",
+  "--strict-markers",
+  "--strict-config",
+]
+markers = [
+  "unit: Pure fast unit tests with in-memory Fake Adapters (no external I/O)",
+  "integration: Integration tests using Docker / Testcontainers (PostgreSQL + pgvector)",
+]
+
+[tool.coverage.run]
+source = ["src/language_learning"]
+branch = true
+omit = ["*/__init__.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = [
+  "if TYPE_CHECKING:",
+  "@overload",
+  "raise NotImplementedError",
+  "if __name__ == .__main__.:",
+  "class .*\\bProtocol\\):",
+]
+
+# ------------------------------------------------------------------------------
+# Import Linter (Hexagonal Architecture Enforcement — ADR-002 / RNF04)
+# ------------------------------------------------------------------------------
+[tool.importlinter]
+root_packages = ["language_learning"]
+
+[[tool.importlinter.contracts]]
+name = "Hexagonal layer boundaries (ADR-002)"
+type = "layers"
+layers = [
+  "language_learning.adapters",
+  "language_learning.application",
+  "language_learning.domain",
+]

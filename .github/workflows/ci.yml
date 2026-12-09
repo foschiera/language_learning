@@ -1,0 +1,278 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-quality:
+    name: Backend — Lint, Types & Architecture
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/pyproject.toml
+
+      - name: Install Python
+        run: uv python install
+
+      - name: Install dev dependencies
+        run: |
+          if [ -f uv.lock ]; then
+            uv sync --frozen --group dev
+          else
+            uv sync --group dev
+          fi
+
+      - name: Ruff lint check
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Mypy strict typecheck
+        run: uv run mypy --strict src tests
+
+      - name: Import Linter (Hexagonal Architecture — ADR-002)
+        run: uv run lint-imports
+
+  backend-unit-tests:
+    name: Backend — Unit Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/pyproject.toml
+
+      - name: Install Python
+        run: uv python install
+
+      - name: Install dev dependencies
+        run: |
+          if [ -f uv.lock ]; then
+            uv sync --frozen --group dev
+          else
+            uv sync --group dev
+          fi
+
+      - name: Run unit tests with coverage
+        run: |
+          uv run pytest -m unit \
+            --cov=src/language_learning \
+            --cov-report=term-missing \
+            --cov-report=xml
+
+      - name: Upload backend coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage-xml
+          path: backend/coverage.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  backend-integration-tests:
+    name: Backend — Integration Tests (Testcontainers)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/pyproject.toml
+
+      - name: Install Python
+        run: uv python install
+
+      - name: Install dev dependencies
+        run: |
+          if [ -f uv.lock ]; then
+            uv sync --frozen --group dev
+          else
+            uv sync --group dev
+          fi
+
+      - name: Run PostgreSQL + pgvector integration tests
+        run: |
+          if find tests/integration -type f -name 'test_*.py' | grep -q .; then
+            uv run pytest -m integration -v
+          else
+            echo "::notice::No integration test files found yet under backend/tests/integration/"
+          fi
+
+  frontend-quality:
+    name: Frontend — Lint, Types, Format & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('frontend/package-lock.json', 'frontend/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Prettier format check
+        run: npm run format:check
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Vitest suite
+        run: npm run test
+
+      - name: Build check (when Vite app build script exists)
+        run: |
+          if node -e "const fs = require('node:fs'); const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')); process.exit(pkg.scripts && pkg.scripts.build ? 0 : 1)"; then
+            npm run build
+          else
+            echo "::notice::No build script defined in frontend/package.json yet"
+          fi
+
+  infra-validation:
+    name: Infra — Docker Compose & Dockerfiles
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose manifests
+        run: |
+          found=0
+          for compose_file in docker-compose.yml docker-compose.yaml compose.yml compose.yaml infra/docker-compose.yml infra/docker-compose.yaml; do
+            if [ -f "$compose_file" ]; then
+              found=1
+              echo "Validating $compose_file"
+              docker compose -f "$compose_file" config --quiet
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "::notice::No Docker Compose files found yet"
+          fi
+
+      - name: Lint Dockerfiles with Hadolint
+        run: |
+          mapfile -t dockerfiles < <(find . -maxdepth 3 -type f \( -name 'Dockerfile' -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \))
+          if [ "${#dockerfiles[@]}" -eq 0 ]; then
+            echo "::notice::No Dockerfiles found yet"
+          else
+            for df in "${dockerfiles[@]}"; do
+              echo "Linting $df"
+              docker run --rm -i hadolint/hadolint:v2.12.0 < "$df"
+            done
+          fi
+
+  security-scan:
+    name: Security — Secret Scan & Audits
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks secret scanning
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/repo:ro" \
+            zricethezav/gitleaks:v8.21.2 \
+            detect --source=/repo --redact --verbose
+
+      - name: Frontend npm audit (when lockfile exists)
+        working-directory: frontend
+        run: |
+          if [ -f package-lock.json ]; then
+            npm audit --audit-level=high
+          else
+            echo "::notice::Skipping npm audit until frontend/package-lock.json is committed"
+          fi
+
+  quality-gate:
+    name: Quality Gate
+    runs-on: ubuntu-latest
+    needs:
+      - backend-quality
+      - backend-unit-tests
+      - backend-integration-tests
+      - frontend-quality
+      - infra-validation
+      - security-scan
+    if: always()
+    steps:
+      - name: Verify all required jobs passed
+        run: |
+          results=(
+            "backend-quality:${{ needs.backend-quality.result }}"
+            "backend-unit-tests:${{ needs.backend-unit-tests.result }}"
+            "backend-integration-tests:${{ needs.backend-integration-tests.result }}"
+            "frontend-quality:${{ needs.frontend-quality.result }}"
+            "infra-validation:${{ needs.infra-validation.result }}"
+            "security-scan:${{ needs.security-scan.result }}"
+          )
+          failed=0
+          for entry in "${results[@]}"; do
+            job="${entry%%:*}"
+            status="${entry##*:}"
+            echo "Job ${job}: ${status}"
+            if [ "$status" != "success" ] && [ "$status" != "skipped" ]; then
+              failed=1
+            fi
+          done
+          exit "$failed"
